@@ -1,0 +1,117 @@
+# scaffolder/templates/deploy-model/template.yaml
+#
+# Template de Roadie Scaffolder
+# Reemplaza el cd-model.yml de GitHub Actions
+# En lugar de helm upgrade, llama al webhook local via HTTP
+#
+# IMPORTANTE: Roadie usa la acción 'http:backstage:request' para
+# llamar a endpoints HTTP externos — en este caso nuestro webhook local
+# expuesto via ngrok.
+
+apiVersion: scaffolder.backstage.io/v1beta3
+kind: Template
+metadata:
+  name: deploy-model-service
+  title: 🚀 Deploy — ML Model Service
+  description: |
+    Pipeline de CD para model-service.
+    Ejecuta git checkout, instala dependencias, valida con Quality Gate
+    y notifica el resultado en Datadog.
+    
+    ⚠️  Requiere que el webhook local esté corriendo:
+        python scaffolder/webhook_server.py
+        ngrok http 9000
+  tags: [mlops, deploy, local, datadog]
+  annotations:
+    backstage.io/techdocs-ref: dir:.
+
+spec:
+  owner: team:mlops
+  type: deployment
+
+  parameters:
+    - title: Configuración del Deploy
+      required: [imageTag, targetEnvironment]
+      properties:
+        imageTag:
+          title: Versión / Branch / Tag
+          type: string
+          description: Branch, tag o SHA de git a desplegar (ej. main, v1.2.0)
+          default: main
+          ui:autofocus: true
+
+        targetEnvironment:
+          title: Entorno
+          type: string
+          enum: [development, staging]
+          default: development
+          ui:widget: select
+          description: En el lab sin K8s solo usamos development y staging locales
+
+    - title: Quality Gate
+      properties:
+        observationMinutes:
+          title: Ventana de observación (minutos)
+          type: integer
+          default: 2
+          minimum: 1
+          maximum: 10
+          ui:widget: range
+          description: Reducido para el lab local (en producción serían 5-10 min)
+
+        maxErrorRate:
+          title: Tasa de error máxima
+          type: number
+          default: 0.01
+
+        maxLatencyP99Ms:
+          title: Latencia P99 máxima (ms)
+          type: integer
+          default: 500
+
+        minConfidenceAvg:
+          title: Confianza mínima del modelo
+          type: number
+          default: 0.65
+
+  steps:
+
+    # PASO 1 — Llamar al webhook local via HTTP
+    # Roadie enviará los parámetros al servidor webhook que corre en tu PC
+    - id: trigger-deploy
+      name: 🚀 Trigger Deploy via Webhook
+      action: http:backstage:request
+      input:
+        method: POST
+        # Esta URL viene de ngrok — configurar en Roadie Secrets como SCAFFOLDER_WEBHOOK_URL
+        path: /proxy/scaffolder-webhook/deploy/model-service
+        headers:
+          Content-Type: application/json
+        body:
+          imageTag: ${{ parameters.imageTag }}
+          targetEnvironment: ${{ parameters.targetEnvironment }}
+          observationMinutes: ${{ parameters.observationMinutes }}
+          maxErrorRate: ${{ parameters.maxErrorRate }}
+          maxLatencyP99Ms: ${{ parameters.maxLatencyP99Ms }}
+          minConfidenceAvg: ${{ parameters.minConfidenceAvg }}
+
+    # PASO 2 — Verificar resultado del Quality Gate
+    - id: check-result
+      name: 🔬 Verificar Quality Gate
+      action: debug:log
+      input:
+        message: |
+          Quality Gate Result:
+          ${{ steps['trigger-deploy'].output.body.summary }}
+
+  output:
+    links:
+      - title: Datadog APM — model-service
+        url: https://app.datadoghq.com/apm/services/model-service
+        icon: dashboard
+      - title: model-service API Docs
+        url: http://localhost:8000/docs
+        icon: catalog
+    text:
+      - title: Deploy Result
+        content: ${{ steps['trigger-deploy'].output.body.summary }}

@@ -1,0 +1,102 @@
+# scaffolder/templates/deploy-agent/template.yaml
+#
+# Template canary para agent-service en entorno local.
+# Sin K8s no hay split de tráfico real, pero simulamos el
+# proceso pedagógicamente: observación → Quality Gate → resultado.
+
+apiVersion: scaffolder.backstage.io/v1beta3
+kind: Template
+metadata:
+  name: deploy-agent-service
+  title: 🤖 Deploy — AI Agent Service (Canary Simulado)
+  description: |
+    Pipeline de CD para agent-service con Quality Gate LLM.
+    En el entorno local sin Kubernetes, el canary es simulado:
+    el Quality Gate observa métricas reales de Prometheus y Datadog
+    y decide si el deploy es aceptable.
+  tags: [mlops, ai-agent, canary, llm-observability, local]
+
+spec:
+  owner: team:mlops
+  type: deployment
+
+  parameters:
+    - title: Configuración del Deploy
+      required: [imageTag]
+      properties:
+        imageTag:
+          title: Versión / Branch
+          type: string
+          default: main
+          ui:autofocus: true
+
+        canaryWeight:
+          title: Peso canary (% — solo visual en lab local)
+          type: integer
+          default: 10
+          minimum: 5
+          maximum: 30
+          ui:widget: range
+          description: |
+            En producción con K8s esto dividiría el tráfico vía Ingress.
+            En el lab local es referencial — muestra el concepto sin infraestructura.
+
+    - title: Quality Gate LLM
+      properties:
+        observationMinutes:
+          title: Ventana de observación (minutos)
+          type: integer
+          default: 2
+          minimum: 1
+          maximum: 10
+          ui:widget: range
+
+        maxErrorRate:
+          title: Tasa de error máxima
+          type: number
+          default: 0.02
+
+        maxLatencyP99Ms:
+          title: Latencia P99 máxima (ms)
+          type: integer
+          default: 800
+
+        maxTokensPerRequest:
+          title: Tokens máximos promedio por request
+          type: integer
+          default: 2000
+
+  steps:
+    - id: trigger-canary
+      name: 🐤 Trigger Canary Deploy via Webhook
+      action: http:backstage:request
+      input:
+        method: POST
+        path: /proxy/scaffolder-webhook/deploy/agent-service
+        headers:
+          Content-Type: application/json
+        body:
+          imageTag: ${{ parameters.imageTag }}
+          canaryWeight: ${{ parameters.canaryWeight }}
+          observationMinutes: ${{ parameters.observationMinutes }}
+          maxErrorRate: ${{ parameters.maxErrorRate }}
+          maxLatencyP99Ms: ${{ parameters.maxLatencyP99Ms }}
+          maxTokensPerRequest: ${{ parameters.maxTokensPerRequest }}
+
+    - id: log-result
+      name: 📊 Resultado del Quality Gate LLM
+      action: debug:log
+      input:
+        message: ${{ steps['trigger-canary'].output.body.summary }}
+
+  output:
+    links:
+      - title: Datadog LLM Observability
+        url: https://app.datadoghq.com/llm
+        icon: dashboard
+      - title: agent-service API Docs
+        url: http://localhost:8002/docs
+        icon: catalog
+    text:
+      - title: Canary Result
+        content: ${{ steps['trigger-canary'].output.body.summary }}
