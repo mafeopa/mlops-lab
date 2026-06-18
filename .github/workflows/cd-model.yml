@@ -1,0 +1,158 @@
+# .github/workflows/cd-model.yml
+#
+# CD del model-service.
+#
+# IMPORTANTE: El servicio corre en TU PC, no en GitHub.
+# Este workflow no despliega nada — VALIDA tu servicio local
+# a través de la URL pública que expone ngrok, y consulta
+# Datadog para el Quality Gate, igual que haría un Scaffolder.
+#
+# Flujo:
+#   1. Tú corres `python start_lab.py` y `ngrok http 8000` en tu PC
+#   2. Copias la URL de ngrok (https://xxxx.ngrok-free.app)
+#   3. Disparas este workflow manualmente pegando esa URL
+#   4. El workflow hace smoke test + Quality Gate contra Datadog
+#   5. Si falla, te avisa para que hagas `git checkout` a la versión anterior
+#     (el "rollback" aquí es una instrucción para ti, no automático,
+#     porque GitHub no tiene acceso a tu máquina)
+
+name: CD — model-service (validación remota)
+
+on:
+  workflow_dispatch:
+    inputs:
+      service_url:
+        description: "URL pública de ngrok hacia tu model-service (ej. https://abc123.ngrok-free.app)"
+        required: true
+      observation_minutes:
+        description: "Minutos de observación del Quality Gate"
+        required: false
+        default: "2"
+      max_error_rate:
+        description: "Tasa de error máxima permitida (ej. 0.01 = 1%)"
+        required: false
+        default: "0.01"
+      max_latency_p99_ms:
+        description: "Latencia P99 máxima en ms"
+        required: false
+        default: "500"
+      min_confidence_avg:
+        description: "Confianza mínima promedio del modelo"
+        required: false
+        default: "0.65"
+
+jobs:
+  smoke-test:
+    name: Smoke Test — model-service
+    runs-on: ubuntu-latest
+    outputs:
+      passed: ${{ steps.health.outputs.passed }}
+
+    steps:
+      - name: Health check
+        id: health
+        run: |
+          echo "Probando: ${{ inputs.service_url }}/health"
+          RESPONSE=$(curl -sf "${{ inputs.service_url }}/health" || echo "FAILED")
+
+          if [ "$RESPONSE" = "FAILED" ]; then
+            echo "❌ El servicio no respondió. Verifica que:"
+            echo "   1. python start_lab.py está corriendo"
+            echo "   2. ngrok http 8000 está activo"
+            echo "   3. La URL pegada es correcta"
+            echo "passed=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+
+          echo "✅ Respuesta: $RESPONSE"
+          echo "passed=true" >> $GITHUB_OUTPUT
+
+      - name: Smoke test de inferencia
+        run: |
+          curl -sf -X POST "${{ inputs.service_url }}/predict" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "customer_id": "ci-smoke-test",
+              "features": {
+                "income": 55000,
+                "debt_ratio": 0.28,
+                "credit_score": 710,
+                "employment_years": 5,
+                "num_accounts": 3
+              }
+            }' | python3 -m json.tool
+
+  quality-gate:
+    name: Quality Gate — Datadog
+    runs-on: ubuntu-latest
+    needs: smoke-test
+    if: needs.smoke-test.outputs.passed == 'true'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Notificar inicio del Quality Gate en Datadog
+        env:
+          DD_API_KEY: ${{ secrets.DD_API_KEY }}
+        run: |
+          curl -sf -X POST "https://api.datadoghq.com/api/v1/events" \
+            -H "DD-API-KEY: $DD_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "title": "🔍 Quality Gate iniciado: model-service",
+              "text": "Disparado manualmente desde GitHub Actions por ${{ github.actor }}",
+              "alert_type": "info",
+              "tags": ["service:model-service", "source:github-actions"]
+            }' || echo "⚠️ No se pudo notificar a Datadog (revisar DD_API_KEY)"
+
+      - name: Ejecutar Quality Gate
+        env:
+          DD_API_KEY: ${{ secrets.DD_API_KEY }}
+          DD_APP_KEY: ${{ secrets.DD_APP_KEY }}
+        run: |
+          python3 scripts/quality_gate.py \
+            --service model-service \
+            --observation-minutes "${{ inputs.observation_minutes }}" \
+            --max-error-rate "${{ inputs.max_error_rate }}" \
+            --max-latency-p99-ms "${{ inputs.max_latency_p99_ms }}" \
+            --min-confidence-avg "${{ inputs.min_confidence_avg }}"
+
+      - name: Notificar resultado en Datadog
+        if: always()
+        env:
+          DD_API_KEY: ${{ secrets.DD_API_KEY }}
+        run: |
+          if [ "${{ job.status }}" = "success" ]; then
+            TITLE="✅ Quality Gate APROBADO: model-service"
+            ALERT_TYPE="success"
+          else
+            TITLE="❌ Quality Gate FALLIDO: model-service"
+            ALERT_TYPE="error"
+          fi
+
+          curl -sf -X POST "https://api.datadoghq.com/api/v1/events" \
+            -H "DD-API-KEY: $DD_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"title\": \"$TITLE\",
+              \"text\": \"Resultado del Quality Gate ejecutado vía GitHub Actions\",
+              \"alert_type\": \"$ALERT_TYPE\",
+              \"tags\": [\"service:model-service\", \"source:github-actions\"]
+            }" || true
+
+      - name: Instrucciones de rollback (si falló)
+        if: failure()
+        run: |
+          echo "::error::Quality Gate FALLIDO."
+          echo ""
+          echo "Como este servicio corre en tu PC, GitHub no puede revertirlo automáticamente."
+          echo "Ejecuta manualmente en tu terminal:"
+          echo ""
+          echo "    git log --oneline -5"
+          echo "    git checkout <commit-anterior>"
+          echo "    # Reinicia el servicio: Ctrl+C y de nuevo python start_lab.py"
+          echo ""

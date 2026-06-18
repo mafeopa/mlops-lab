@@ -68,17 +68,6 @@ def stream_logs(proc, name):
     for line in proc.stdout:
         print(f"[{name}] {line}", end="")
 
-# ── Iniciar webhook ───────────────────────────────────────────────────────────
-print("\n🔗 Iniciando Scaffolder Webhook en :9000...")
-proc_webhook = subprocess.Popen(
-    [sys.executable, "scaffolder/webhook_server.py"],
-    env={**os.environ},
-    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
-)
-procs.append(proc_webhook)
-threading.Thread(target=stream_logs, args=(proc_webhook, "webhook"), daemon=True).start()
-time.sleep(2)
-
 # ── Iniciar model-service ─────────────────────────────────────────────────────
 print("\n🤖 Iniciando model-service en :8000...")
 model_env = {
@@ -132,12 +121,12 @@ def check_url(url, name):
 
 check_url("http://localhost:8000/health", "model-service")
 check_url("http://localhost:8002/health", "agent-service")
-check_url("http://localhost:9000/health", "scaffolder-webhook")
+
 
 # ── Resumen de URLs ───────────────────────────────────────────────────────────
 print("""
 ╔═══════════════════════════════════════════════════════════╗
-║          MLOps Lab — Stack local iniciado (sin Docker)    ║
+║       MLOps Lab — Stack local (GitHub Actions + Datadog)  ║
 ╠═══════════════════════════════════════════════════════════╣
 ║  model-service API    → http://localhost:8000             ║
 ║  model-service docs   → http://localhost:8000/docs        ║
@@ -145,16 +134,14 @@ print("""
 ║  agent-service API    → http://localhost:8002             ║
 ║  agent-service docs   → http://localhost:8002/docs        ║
 ║                                                           ║
-║  Scaffolder webhook   → http://localhost:9000             ║
-║  Webhook stats        → http://localhost:9000/stats       ║
-║                                                           ║
 ║  Datadog (toda la observabilidad)                        ║
 ║                        → https://app.datadoghq.com        ║
 ║  Roadie (Backstage)   → https://<tu-org>.roadie.so        ║
 ╠═══════════════════════════════════════════════════════════╣
-║  Próximo paso: exponer el webhook con ngrok               ║
-║    ngrok http 9000                                        ║
-║    → copiar URL en Roadie Administration → Proxy          ║
+║  Próximo paso: exponer tus servicios con ngrok             ║
+║    ngrok http 8000   (para model-service)                  ║
+║    ngrok http 8002   (para agent-service)                  ║
+║    → copiar la URL al disparar el workflow en GitHub        ║
 ╚═══════════════════════════════════════════════════════════╝
 """)
 

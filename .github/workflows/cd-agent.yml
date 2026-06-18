@@ -1,0 +1,120 @@
+# .github/workflows/cd-agent.yml
+#
+# CD del agent-service — versión "canary simulado" sin Kubernetes.
+# Igual que cd-model.yml: valida el servicio que corre en tu PC
+# a través de la URL pública de ngrok.
+
+name: CD — agent-service (validación remota)
+
+on:
+  workflow_dispatch:
+    inputs:
+      service_url:
+        description: "URL pública de ngrok hacia tu agent-service (ej. https://abc123.ngrok-free.app)"
+        required: true
+      observation_minutes:
+        description: "Minutos de observación del Quality Gate LLM"
+        required: false
+        default: "2"
+      max_error_rate:
+        description: "Tasa de error máxima permitida"
+        required: false
+        default: "0.02"
+      max_latency_p99_ms:
+        description: "Latencia P99 máxima en ms"
+        required: false
+        default: "800"
+      max_tokens_per_request:
+        description: "Tokens máximos promedio por request"
+        required: false
+        default: "2000"
+
+jobs:
+  smoke-test:
+    name: Smoke Test — agent-service
+    runs-on: ubuntu-latest
+    outputs:
+      passed: ${{ steps.health.outputs.passed }}
+
+    steps:
+      - name: Health check
+        id: health
+        run: |
+          RESPONSE=$(curl -sf "${{ inputs.service_url }}/health" || echo "FAILED")
+          if [ "$RESPONSE" = "FAILED" ]; then
+            echo "❌ El agent-service no respondió."
+            echo "passed=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+          echo "✅ Respuesta: $RESPONSE"
+          echo "passed=true" >> $GITHUB_OUTPUT
+
+      - name: Smoke test de conversación
+        run: |
+          curl -sf -X POST "${{ inputs.service_url }}/chat" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "session_id": "ci-smoke-test",
+              "query": "que credit score necesito para tasa preferencial",
+              "history": []
+            }' | python3 -m json.tool
+
+  quality-gate-llm:
+    name: Quality Gate LLM — Datadog
+    runs-on: ubuntu-latest
+    needs: smoke-test
+    if: needs.smoke-test.outputs.passed == 'true'
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Notificar inicio del canary en Datadog
+        env:
+          DD_API_KEY: ${{ secrets.DD_API_KEY }}
+        run: |
+          curl -sf -X POST "https://api.datadoghq.com/api/v1/events" \
+            -H "DD-API-KEY: $DD_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "title": "🐤 Canary simulado iniciado: agent-service",
+              "text": "Validación remota disparada desde GitHub Actions por ${{ github.actor }}",
+              "alert_type": "info",
+              "tags": ["service:agent-service", "source:github-actions", "canary:true"]
+            }' || true
+
+      - name: Ejecutar Quality Gate LLM
+        env:
+          DD_API_KEY: ${{ secrets.DD_API_KEY }}
+          DD_APP_KEY: ${{ secrets.DD_APP_KEY }}
+        run: |
+          python3 scripts/quality_gate.py \
+            --service agent-service \
+            --observation-minutes "${{ inputs.observation_minutes }}" \
+            --max-error-rate "${{ inputs.max_error_rate }}" \
+            --max-latency-p99-ms "${{ inputs.max_latency_p99_ms }}" \
+            --max-tokens-per-request "${{ inputs.max_tokens_per_request }}"
+
+      - name: Notificar resultado
+        if: always()
+        env:
+          DD_API_KEY: ${{ secrets.DD_API_KEY }}
+        run: |
+          if [ "${{ job.status }}" = "success" ]; then
+            TITLE="✅ Canary promovido (simulado): agent-service"
+            ALERT_TYPE="success"
+          else
+            TITLE="❌ Canary fallido (simulado): agent-service"
+            ALERT_TYPE="error"
+          fi
+          curl -sf -X POST "https://api.datadoghq.com/api/v1/events" \
+            -H "DD-API-KEY: $DD_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"title\": \"$TITLE\",
+              \"text\": \"Quality Gate LLM ejecutado vía GitHub Actions\",
+              \"alert_type\": \"$ALERT_TYPE\",
+              \"tags\": [\"service:agent-service\", \"source:github-actions\"]
+            }" || true

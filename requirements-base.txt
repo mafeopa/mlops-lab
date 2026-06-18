@@ -1,0 +1,7 @@
+# requirements-base.txt
+# Instalar ANTES de los requirements de cada servicio.
+# Evita errores de "No module named 'pkg_resources'" al compilar
+# paquetes que aún dependen de setuptools/pkg_resources legacy.
+pip>=24.0
+setuptools>=70.0
+wheel>=0.43

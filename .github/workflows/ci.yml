@@ -1,0 +1,60 @@
+# .github/workflows/ci.yml
+name: CI — Lint & Test
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-model-service:
+    name: Test — model-service
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: model-service
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependencias base
+        run: pip install -r ../requirements-base.txt
+
+      - name: Instalar dependencias del servicio
+        run: pip install -r requirements.txt
+
+      - name: Ejecutar tests
+        run: pytest tests/ -v --tb=short
+        env:
+          DD_TRACE_ENABLED: "false"
+          DD_DOGSTATSD_DISABLE: "true"
+
+  test-agent-service:
+    name: Test — agent-service
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-service
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependencias base
+        run: pip install -r ../requirements-base.txt
+
+      - name: Instalar dependencias del servicio
+        run: pip install -r requirements.txt
+
+      - name: Verificar sintaxis (sin tests de integración, requieren API key real)
+        run: python -m py_compile app/*.py
