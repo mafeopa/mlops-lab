@@ -1,0 +1,154 @@
+# catalog-info.yaml
+# Software Catalog para Roadie — sin referencias a namespaces K8s
+
+---
+apiVersion: backstage.io/v1alpha1
+kind: System
+metadata:
+  name: mlops-lab
+  title: MLOps Lab System
+  description: Sistema de despliegue continuo para modelos ML y agentes IA — entorno local con Roadie
+  tags: [mlops, local, datadog, prometheus]
+  annotations:
+    backstage.io/techdocs-ref: dir:.
+spec:
+  owner: team:mlops
+  domain: machine-learning
+
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: model-service
+  title: ML Model Service — Credit Risk Classifier
+  description: |
+    Servicio de inferencia corriendo localmente en puerto 8000.
+    Instrumentado con Datadog APM + ML Observability + Prometheus.
+    Deploy via Roadie Scaffolder → webhook local → git checkout + restart.
+  tags: [python, fastapi, ml, local, datadog]
+  annotations:
+    backstage.io/techdocs-ref: dir:model-service
+    github.com/project-slug: mi-org/mlops-lab
+
+    # Links a Datadog y Grafana locales
+    datadog/dashboard-url: https://app.datadoghq.com/apm/services/model-service
+    datadog/ml-obs-url: https://app.datadoghq.com/mlobs
+
+    # Link directo al servicio local
+    backstage.io/source-location: url:http://localhost:8000/docs
+
+    # Runbooks
+    runbook/high-latency: https://github.com/mi-org/mlops-lab/blob/main/docs/TROUBLESHOOTING.md#high-latency
+    runbook/data-drift:   https://github.com/mi-org/mlops-lab/blob/main/docs/TROUBLESHOOTING.md#data-drift
+
+spec:
+  type: service
+  lifecycle: development
+  owner: team:mlops
+  system: mlops-lab
+  providesApis:
+    - model-service-api
+
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata:
+  name: model-service-api
+  title: Credit Risk Prediction API
+  description: API REST para inferencia — http://localhost:8000
+spec:
+  type: openapi
+  lifecycle: development
+  owner: team:mlops
+  system: mlops-lab
+  definition: |
+    openapi: "3.0.0"
+    info:
+      title: Credit Risk Model API
+      version: "1.0.0"
+      description: Corriendo en http://localhost:8000
+    servers:
+      - url: http://localhost:8000
+    paths:
+      /health:
+        get:
+          summary: Health check
+          responses:
+            '200':
+              description: OK
+      /predict:
+        post:
+          summary: Predicción de riesgo crediticio
+          requestBody:
+            required: true
+            content:
+              application/json:
+                schema:
+                  type: object
+                  properties:
+                    customer_id: { type: string }
+                    features:
+                      type: object
+                      properties:
+                        income:           { type: number }
+                        debt_ratio:       { type: number }
+                        credit_score:     { type: number }
+                        employment_years: { type: number }
+                        num_accounts:     { type: integer }
+          responses:
+            '200':
+              description: Predicción exitosa
+
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: agent-service
+  title: AI Agent Service — Financial Advisor
+  description: |
+    Agente IA con RAG corriendo localmente en puerto 8002.
+    Instrumentado con Datadog LLM Observability.
+    Deploy via Roadie Scaffolder con Quality Gate LLM simulado.
+  tags: [python, fastapi, ai-agent, rag, llm, local, datadog]
+  annotations:
+    backstage.io/techdocs-ref: dir:agent-service
+    github.com/project-slug: mi-org/mlops-lab
+    datadog/dashboard-url: https://app.datadoghq.com/llm
+    backstage.io/source-location: url:http://localhost:8002/docs
+
+spec:
+  type: service
+  lifecycle: development
+  owner: team:mlops
+  system: mlops-lab
+  consumesApis:
+    - model-service-api
+
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: scaffolder-webhook
+  title: Scaffolder Webhook Server
+  description: |
+    Servidor local que recibe llamadas de Roadie Scaffolder y ejecuta
+    los deploys locales. Expuesto públicamente via ngrok.
+  tags: [infrastructure, local, scaffolder]
+  annotations:
+    backstage.io/source-location: url:http://localhost:9000/health
+
+spec:
+  type: service
+  lifecycle: development
+  owner: team:mlops
+  system: mlops-lab
+
+---
+apiVersion: backstage.io/v1alpha1
+kind: Group
+metadata:
+  name: mlops
+  title: MLOps Team
+spec:
+  type: team
+  children: []
